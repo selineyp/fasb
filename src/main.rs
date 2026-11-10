@@ -5,8 +5,9 @@ use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 use savan::lex;
 use savan::nav::errors::{NavigatorError, Result};
-use savan::nav::{facets::Facets, Navigator};
+use savan::nav::{Navigator};
 use std::fs::read_to_string;
+
 use std::path::Path;
 mod config;
 mod interpreter;
@@ -14,9 +15,11 @@ mod is_facet;
 mod modes;
 mod significance;
 mod wfc;
+mod facet_engine;
 #[cfg(feature = "interpreter")]
 use crate::config::PROMPT;
 use crate::interpreter::Evaluate;
+use crate::facet_engine::FacetEngine;
 use crate::modes::Mode;
 
 #[cfg(not(feature = "interpreter"))]
@@ -31,27 +34,27 @@ fn main() -> Result<()> {
         }
     };
 
-    let mut args = input.collect::<Vec<_>>();
-    let mut facets_at_startup = true;
-    let mut learned_that_at_startup = false;
-    if args.contains(&"--f".to_owned()) {
-        facets_at_startup = false;
-        let i = unsafe {
-            args.iter()
-                .position(|x| *x == "--f".to_owned())
-                .unwrap_unchecked()
-        };
-        args.remove(i);
-    }
-    if args.contains(&"--l".to_owned()) {
-        learned_that_at_startup = true;
-        let i = unsafe {
-            args.iter()
-                .position(|x| *x == "--l".to_owned())
-                .unwrap_unchecked()
-        };
-        args.remove(i);
-    }
+    let args = input.collect::<Vec<_>>();
+    //let mut facets_at_startup = true;
+    //let mut learned_that_at_startup = false;
+    // if args.contains(&"--f".to_owned()) {
+    //     facets_at_startup = false;
+    //     let i = unsafe {
+    //         args.iter()
+    //             .position(|x| *x == "--f".to_owned())
+    //             .unwrap_unchecked()
+    //     };
+    //     args.remove(i);
+    // }
+    // if args.contains(&"--l".to_owned()) {
+    //     learned_that_at_startup = true;
+    //     let i = unsafe {
+    //         args.iter()
+    //             .position(|x| *x == "--l".to_owned())
+    //             .unwrap_unchecked()
+    //     };
+    //     args.remove(i);
+    // }
     let lp = read_to_string(Path::new(&arg)).map_err(|_| NavigatorError::None)?;
 
     let re = Regex::new(r#config::FILTER_KEYWORD).unwrap();
@@ -80,24 +83,32 @@ fn main() -> Result<()> {
         .atoms()
         .filter(|a| filter_re.is_match(a))
         .collect::<Vec<String>>();
+    
     let mut route = Vec::new();
     let mut cnf = Vec::new();
 
-    let mut facets = if facets_at_startup {
-        match learned_that_at_startup {
-            false => nav
-                .facet_inducing_atoms(route.iter())
-                .ok_or(NavigatorError::None)?
-                .into_iter()
-                .map(lex::repr)
-                .collect::<Vec<_>>(),
-            _ => nav
-                .learned_that(&atoms, &route, None)
-                .ok_or(NavigatorError::None)?,
-        }
-    } else {
-        vec![]
-    };
+    let mut facet_engine = FacetEngine::new(&lp.clone(), &args.clone(), |_| true).map_err(|_| NavigatorError::None)?;
+
+    let mut facets: Vec<String> = match facet_engine.facets(&route.clone(), None) {
+      Ok(r) => r.facets.iter().map(|&i| lex::repr(facet_engine.atoms[i])).collect(),
+      Err(_) => vec![],
+  };
+
+    // let mut facets = if facets_at_startup {
+    //     match learned_that_at_startup {
+    //         false => nav
+    //             .facet_inducing_atoms(route.iter())
+    //             .ok_or(NavigatorError::None)?
+    //             .into_iter()
+    //             .map(lex::repr)
+    //             .collect::<Vec<_>>(),
+    //         _ => nav
+    //             .learned_that(&atoms, &route, None)
+    //             .ok_or(NavigatorError::None)?,
+    //     }
+    // } else {
+    //     vec![]
+    // };
 
     let mut rl = DefaultEditor::new().map_err(|_| NavigatorError::None)?;
 
@@ -120,6 +131,7 @@ fn main() -> Result<()> {
                     &mut atoms,
                     &mut facets,
                     &mut route,
+                    &mut facet_engine,
                     &mut cnf,
                 )?;
             }
@@ -199,6 +211,7 @@ fn main() -> Result<()> {
         _ => todo!(),
     };
 
+    let mut facet_engine = FacetEngine::new(&lp, &args, |_| true)?;
     let mut nav = Navigator::new(lp, args)?;
     let mut mode = Mode::GoalOriented(None::<usize>);
 
@@ -232,6 +245,7 @@ fn main() -> Result<()> {
             &mut atoms,
             &mut facets,
             &mut route,
+            &mut facet_engine,
             &mut ctx,
         )?
     }

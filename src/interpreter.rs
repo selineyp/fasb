@@ -1,4 +1,5 @@
 use crate::config::*;
+use crate::facet_engine::FacetEngine;
 use crate::is_facet;
 use crate::modes::{perform_next_step, propose_next_step, Mode};
 use crate::significance::Significance;
@@ -30,6 +31,7 @@ where
         atoms: &mut Vec<String>,
         facets: &mut Vec<String>,
         route: &mut Vec<String>,
+        facet_engine: &mut FacetEngine,
         ctx: &mut Vec<String>,
     ) -> Result<()>;
 }
@@ -41,6 +43,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
         atoms: &mut Vec<String>,
         facets: &mut Vec<String>,
         route: &mut Vec<String>,
+        facet_engine: &mut FacetEngine,
         ctx: &mut Vec<String>,
     ) -> Result<()> {
         let e = expr.clone();
@@ -386,35 +389,49 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                     Self::MinWeightedFacetCounting(Some(c)) => *c,
                     _ => 2 * facets.len(),
                 } as f32;
+
                 let mut weight = Weight::FacetCounting;
+                
+                let begin_time = Instant::now();
 
                 if let Some(re) = split_expr.next().and_then(|s| Regex::new(r#s).ok()) {
                     for f in facets.iter().filter(|f| re.is_match(f)) {
                         route.push(f.to_owned());
-                        count(&mut weight, nav, route.iter())
-                            .map(|c| println!("{:.4} {:?} {f}", c, 1.0 - (c as f32 / ovr_count)))
-                            .ok_or(NavigatorError::None)?;
+                        // weight = 2 * #facets, same scale as `count` with Weight::FacetCounting
+                        let c = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => 2 * r.facets.len(),
+                            Err(_) => 0,
+                        };
+                        println!("{:.4} {:?} {f}", 1.0 - (c as f32 / ovr_count), c);
                         route.pop();
                         route.push(format!("~{f}"));
-                        count(&mut weight, nav, route.iter())
-                            .map(|c| println!("{:.4} {:?} ~{f}", c, 1.0 - (c as f32 / ovr_count)))
-                            .ok_or(NavigatorError::None)?;
+                        let c = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => 2 * r.facets.len(),
+                            Err(_) => 0,
+                        };
+                        println!("{:.4} {:?} ~{f}", 1.0 - (c as f32 / ovr_count), c);
                         route.pop();
                     }
                 } else {
                     for f in facets.iter() {
                         route.push(f.to_owned());
-                        count(&mut weight, nav, route.iter())
-                            .map(|c| println!("{:.4} {:?} {f}", 1.0 - (c as f32 / ovr_count), c))
-                            .ok_or(NavigatorError::None)?;
+                        // weight = 2 * #facets, same scale as `count` with Weight::FacetCounting
+                        let c = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => 2 * r.facets.len(),
+                            Err(_) => 0,
+                        };
+                        println!("{:.4} {:?} {f}", 1.0 - (c as f32 / ovr_count), c);
                         route.pop();
                         route.push(format!("~{f}"));
-                        count(&mut weight, nav, route.iter())
-                            .map(|c| println!("{:.4} {:?} ~{f}", 1.0 - (c as f32 / ovr_count), c))
-                            .ok_or(NavigatorError::None)?;
+                        let c = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => 2 * r.facets.len(),
+                            Err(_) => 0,
+                        };
+                        println!("{:.4} {:?} ~{f}", 1.0 - (c as f32 / ovr_count), c);
                         route.pop();
                     }
                 }
+                println!("time elapsed: {:?}", begin_time.elapsed())
             }
             Some(FACET_COUNTS_PROJECTING) => {
                 let ovr_count = match self {
@@ -703,6 +720,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -723,6 +741,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -749,6 +768,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -769,6 +789,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -795,6 +816,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -815,6 +837,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -841,6 +864,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -861,6 +885,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -887,6 +912,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
@@ -907,6 +933,7 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                                             atoms,
                                             facets,
                                             route,
+                                            facet_engine,
                                             ctx,
                                         )?
                                     }
