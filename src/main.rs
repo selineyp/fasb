@@ -6,6 +6,8 @@ use rustyline::DefaultEditor;
 use savan::lex;
 use savan::nav::errors::{NavigatorError, Result};
 use savan::nav::{Navigator};
+#[cfg(feature = "interpreter")]
+use savan::nav::facets::Facets;
 use std::fs::read_to_string;
 
 use std::path::Path;
@@ -87,7 +89,9 @@ fn main() -> Result<()> {
     let mut route = Vec::new();
     let mut cnf = Vec::new();
 
-    let mut facet_engine = FacetEngine::new(&lp.clone(), &args.clone(), |_| true).map_err(|_| NavigatorError::None)?;
+    // track only atoms matching the `%filter` regex (empty regex = all atoms)
+    let mut facet_engine = FacetEngine::new(&lp, &args, |atom| filter_re.is_match(&lex::repr(*atom)))
+        .map_err(|_| NavigatorError::None)?;
 
     let mut facets: Vec<String> = match facet_engine.facets(&route.clone(), None) {
       Ok(r) => r.facets.iter().map(|&i| lex::repr(facet_engine.atoms[i])).collect(),
@@ -194,8 +198,6 @@ fn main() -> Result<()> {
         args.remove(i);
     }
 
-    let clp = is_facet::copy_program(lp.clone());
-    let mut _nav = Navigator::new(format!("{lp}\n{clp}"), args.clone())?;
 
     let re = Regex::new(r#config::FILTER_KEYWORD).unwrap();
     let filter_re = match lp.lines().last() {
@@ -211,7 +213,9 @@ fn main() -> Result<()> {
         _ => todo!(),
     };
 
-    let mut facet_engine = FacetEngine::new(&lp, &args, |_| true)?;
+    // track only atoms matching the `%filter` regex (empty regex = all atoms)
+    let mut facet_engine =
+        FacetEngine::new(&lp, &args, |atom| filter_re.is_match(&lex::repr(*atom)))?;
     let mut nav = Navigator::new(lp, args)?;
     let mut mode = Mode::GoalOriented(None::<usize>);
 
@@ -221,21 +225,32 @@ fn main() -> Result<()> {
         .collect::<Vec<String>>();
     let mut route = Vec::new();
     let mut ctx = Vec::new();
-    let mut facets = if facets_at_startup {
-        match learned_that_at_startup {
-            false => nav
-                .facet_inducing_atoms(route.iter())
-                .ok_or(NavigatorError::None)?
-                .iter()
-                .map(|f| lex::repr(*f))
-                .collect::<Vec<_>>(),
-            _ => nav
-                .learned_that(&atoms, &route, None)
-                .ok_or(NavigatorError::None)?,
-        }
+    let mut facets: Vec<String> = if facets_at_startup {
+        facet_engine
+            .init_facets(&[])
+            .map_err(|_| NavigatorError::None)?
+            .facets
+            .iter()
+            .map(|&i| lex::repr(facet_engine.atoms[i]))
+            .collect()
     } else {
         vec![]
     };
+    // let mut facets = if facets_at_startup {
+    //     match learned_that_at_startup {
+    //         false => nav
+    //             .facet_inducing_atoms(route.iter())
+    //             .ok_or(NavigatorError::None)?
+    //             .iter()
+    //             .map(|f| lex::repr(*f))
+    //             .collect::<Vec<_>>(),
+    //         _ => nav
+    //             .learned_that(&atoms, &route, None)
+    //             .ok_or(NavigatorError::None)?,
+    //     }
+    // } else {
+    //     vec![]
+    // };
 
     for line in script.lines() {
         println!("{PROMPT}{line}");

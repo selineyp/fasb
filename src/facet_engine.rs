@@ -9,7 +9,7 @@
 //! models consistent with the new route settle many of them without solving.
 
 use clingo::{control, ClingoError, Control, Model, Part, SolveMode, SolverLiteral, Symbol};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------- bitsets ---
 
@@ -94,6 +94,67 @@ impl FacetEngine {
             last_cache_hits: 0,
         })
     }
+
+
+pub fn consequences(
+    &mut self,
+    route: &[SolverLiteral],
+    kind: &str,
+    ) -> Option<Vec<Symbol>> {
+        let mut ctl = self.ctl.take()?;
+        ctl.configuration_mut()
+            .map(|c| {
+                c.root()
+                    .and_then(|rk| c.map_at(rk, "solve.enum_mode"))
+                    .map(|sk| c.value_set(sk, kind))
+                    .ok()
+            })
+            .ok()?;
+
+        let mut xs = vec![];
+        let mut handle = ctl.solve(clingo::SolveMode::YIELD, route).ok()?;
+
+        while let Ok(Some(ys)) = handle.model() {
+            xs = ys.symbols(clingo::ShowType::SHOWN).ok()?;
+            handle.resume().ok()?;
+        }
+        let mut ctl = handle.close().ok()?;
+        ctl.configuration_mut()
+            .map(|c| {
+                c.root()
+                    .and_then(|rk| c.map_at(rk, "solve.enum_mode"))
+                    .map(|sk| c.value_set(sk, "auto"))
+                    .ok()
+            })
+            .ok()?;
+        self.ctl = Some(ctl);
+
+        Some(xs)
+    }
+
+    pub fn init_facets(&mut self, route: &[SolverLiteral]) -> Result<FacetResult, ClingoError> {
+        // facets = brave \ cautious, restricted to tracked atoms
+        let failed = || ClingoError::FFIError {
+            msg: "computing brave/cautious consequences failed",
+        };
+        let bcs = self.consequences(route, "brave").ok_or_else(failed)?;
+        if bcs.is_empty() {
+            // unsatisfiable (or nothing shown): no facets
+            return Ok(FacetResult { facets: vec![] });
+        }
+        let ccs: HashSet<Symbol> = self
+            .consequences(route, "cautious")
+            .ok_or_else(failed)?
+            .into_iter()
+            .collect();
+        let facets = bcs
+            .iter()
+            .filter(|s| !ccs.contains(s))
+            .filter_map(|s| self.index.get(s).copied())
+            .collect();
+        Ok(FacetResult { facets })
+    }
+
 
     pub fn facets(
         &mut self,
@@ -244,7 +305,7 @@ impl FacetEngine {
         }
     }
 
-    fn consistent(m: &Bits, route: &[Lit]) -> bool {
+    fn consistent(m: &Bits, route: &[(usize,bool)]) -> bool {
         route.iter().all(|&(i, pos)| m.get(i) == pos)
     }
 }
