@@ -8,7 +8,7 @@
 //! Later steps reuse cached models: only old facets are re-checked, and cached
 //! models consistent with the new route settle many of them without solving.
 
-use clingo::{control, ClingoError, Control, Model, Part, SolveMode, SolverLiteral, Symbol};
+use clingo::{control, ClingoError, Control, Model, Part, SolveMode, SolverLiteral, Symbol, TruthValue};
 use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------- bitsets ---
@@ -32,12 +32,20 @@ impl Bits {
 
 // ----------------------------------------------------------------- engine ---
 
+/// name of the optional heuristic externals, see `FacetEngine::prefer`.
+const PREFER: &str = "prefer";
+
 pub struct FacetEngine {
     /// `None` only while a solve is running (clingo-rs `solve` consumes the control).
     ctl: Option<Control>,
     /// tracked atoms, indexed 0..n.
     pub atoms: Vec<Symbol>,
     lits: Vec<SolverLiteral>,
+    /// per tracked atom `p(X..)`: literal of the external `prefer(X..)`, if declared.
+    /// Set true before a solve when the atom still lacks a positive witness, so that
+    /// `#heuristic p(X..) : prefer(X..). [_, true]` (with `--heuristic=Domain`)
+    /// steers the solver towards models that settle many open atoms at once.
+    prefer: Vec<Option<SolverLiteral>>,
     // keep a mapping from atom to index for fast lookup of tracked atoms.
     index: HashMap<Symbol, usize>,
     /// cached answer sets, one bitset per model over tracked atoms.
@@ -78,12 +86,19 @@ impl FacetEngine {
         let mut atoms = vec![];
         let mut lits = vec![];
         let mut index: HashMap<Symbol, usize> = HashMap::new();
+        // `prefer/n` externals, keyed by their arguments
+        let mut prefer_ext: HashMap<Vec<Symbol>, SolverLiteral> = HashMap::new();
         for a in ctl.symbolic_atoms()?.iter()? {
             // Facts are cautious consequences: never facets.
             if a.is_fact()? {
                 continue;
             }
             let s = a.symbol()?;
+            if a.is_external()? && matches!(s.name(), Ok(PREFER)) {
+                // add prefer externals 
+                prefer_ext.insert(s.arguments()?, a.literal()?);
+                continue;
+            }
             if !keep(&s) {
                 continue;
             }
@@ -91,11 +106,16 @@ impl FacetEngine {
             atoms.push(s);
             lits.push(a.literal()?);
         }
+        let prefer = atoms
+            .iter()
+            .map(|s| s.arguments().ok().and_then(|args| prefer_ext.get(&args).copied()))
+            .collect();
 
         Ok(FacetEngine {
             ctl: Some(ctl),
             atoms,
             lits,
+            prefer,
             index,
             models: vec![],
             model_costs: vec![],
@@ -241,9 +261,27 @@ pub fn consequences(
             // route = assumptions
             let assumptions: Vec<SolverLiteral> =
                 indexed_route.iter().map(|&l| self.solver_lit(l)).collect();
-            let ctl: clingo::GenericControl<clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non> = self.ctl.take().ok_or(ClingoError::FFIError {
+            let mut ctl: clingo::GenericControl<clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non> = self.ctl.take().ok_or(ClingoError::FFIError {
                 msg: "control lost after an earlier failed solve",
             })?;
+            // prefer atoms that still lack a positive witness.
+            // heuristic statement will steer clingo to find models that settle many open facets at once.
+            // externals are fixed for the whole solve call.
+            let mut open_pos_wit = vec![false; n];
+            for &(a, p) in &missing {
+                if p {
+                    open_pos_wit[a] = true;
+                }
+            }
+            for (i, lit) in self.prefer.iter().enumerate() {
+                if let Some(lit) = *lit {
+                    let v = if open_pos_wit[i] { TruthValue::True } else { TruthValue::False };
+                    if let Err(e) = ctl.assign_external(lit, v) {
+                        self.ctl = Some(ctl); // never lose the control
+                        return Err(e);
+                    }
+                }
+            }
             let mut handle: clingo::GenericSolveHandle<clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non> = ctl.solve(SolveMode::YIELD, &assumptions)?;
             // run the enumeration in a closure so an error inside it does not
             // skip `close()`: the control must always be put back into `self`.
