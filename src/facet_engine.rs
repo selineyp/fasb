@@ -32,6 +32,66 @@ impl Bits {
 
 // ----------------------------------------------------------------- engine ---
 
+/// `args` without any clingo option that sets the number of models: a bare
+/// number (clingo's positional form), "--models=N", "--models N", "-nN" and
+/// "-n N". A number right after an option written without "=" (e.g. "-t 4")
+/// is that option's value and is kept.
+fn without_models_option(args: &[String]) -> Vec<String> {
+    let is_number = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let mut out: Vec<String> = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let after_option = out
+            .last()
+            .map_or(false, |prev| prev.starts_with('-') && !prev.contains('='));
+        if arg == "--models" || arg == "-n" {
+            iter.next(); // its value
+        } else if arg.starts_with("--models=")
+            || (arg.len() > 2 && arg.starts_with("-n") && is_number(&arg[2..]))
+            || (is_number(arg) && !after_option)
+        {
+            // drop it
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_models_option;
+
+    fn strings(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn removes_every_form_of_the_models_option() {
+        let args = strings(&["-c", "horizon=30", "0", "--models=5", "-n", "3", "-n7", "--models", "2"]);
+        assert_eq!(without_models_option(&args), strings(&["-c", "horizon=30"]));
+    }
+
+    #[test]
+    fn keeps_other_options() {
+        let args = strings(&["-c", "horizon=30", "--supp-models", "--opt-mode=optN"]);
+        assert_eq!(without_models_option(&args), args);
+    }
+
+    #[test]
+    fn keeps_numbers_that_belong_to_an_option() {
+        let args = strings(&["-t", "4", "-c", "horizon=30", "0"]);
+        assert_eq!(without_models_option(&args), strings(&["-t", "4", "-c", "horizon=30"]));
+    }
+
+    #[test]
+    fn planpilot_call() {
+        // planpilot runs: fasb <lp> -c horizon=<h> 0 <script>
+        let args = strings(&["-c", "horizon=30", "0"]);
+        assert_eq!(without_models_option(&args), strings(&["-c", "horizon=30"]));
+    }
+}
+
 pub struct FacetEngine {
     /// `None` only while a solve is running (clingo-rs `solve` consumes the control).
     ctl: Option<Control>,
@@ -52,8 +112,10 @@ pub struct FacetResult {
 }
 
 impl FacetEngine {
-    /// `args` should be the clingo arguments fasb received. "0" is appended so
-    /// that enumeration is not cut off after the first model.
+    /// `args` should be the clingo arguments fasb received. Any number of
+    /// models given there (a bare number such as "0", "--models=N", "-n N",
+    /// "-nN") is replaced by "--models=0", so that enumeration is not cut off
+    /// after the first model; clingo rejects the option given twice.
     /// `keep` decides which atoms are tracked (e.g. only shown predicates);
     /// pass `|_| true` to track all non-fact atoms.
     pub fn new(
@@ -61,7 +123,7 @@ impl FacetEngine {
         args: &[String],
         keep: impl Fn(&Symbol) -> bool,
     ) -> Result<Self, ClingoError> {
-        let mut args = args.to_vec();
+        let mut args = without_models_option(args);
         args.push("--models=0".to_string());
         let mut ctl = control(args)?;
         ctl.add("base", &[], program)?;
