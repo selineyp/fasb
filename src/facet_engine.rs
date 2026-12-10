@@ -42,6 +42,8 @@ pub struct FacetEngine {
     index: HashMap<Symbol, usize>,
     /// cached answer sets, one bitset per model over tracked atoms.
     pub models: Vec<Bits>,
+    /// costs of cached answer sets, one per model.
+    pub model_costs: Vec<usize>,
     /// statistics of the last `facets` call.
     pub last_solver_models: usize,
     pub last_cache_hits: usize,
@@ -49,6 +51,11 @@ pub struct FacetEngine {
 
 pub struct FacetResult {
     pub facets: Vec<usize>
+}
+
+pub struct Witness{
+    pub model_id: usize,
+    pub cost: usize
 }
 
 impl FacetEngine {
@@ -63,7 +70,8 @@ impl FacetEngine {
     ) -> Result<Self, ClingoError> {
         let mut args = args.to_vec();
         args.push("--models=0".to_string());
-        let mut ctl = control(args)?;
+        args.push("--opt-mode=enum".to_string());
+        let mut ctl: clingo::GenericControl<clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non, clingo::defaults::Non> = control(args)?;
         ctl.add("base", &[], program)?;
         ctl.ground(&[Part::new("base", vec![])?])?;
 
@@ -90,6 +98,7 @@ impl FacetEngine {
             lits,
             index,
             models: vec![],
+            model_costs: vec![],
             last_solver_models: 0,
             last_cache_hits: 0,
         })
@@ -265,6 +274,7 @@ pub fn consequences(
                     }
                 }
                 self.models.push(bits);
+                self.model_costs.push(model.cost()?.iter().map(|x| x.count_ones()).sum::<u32>() as usize);
 
                 missing = unsettled(&pos, &neg);
                 // stop if all facets are settled
@@ -285,13 +295,20 @@ pub fn consequences(
 
         // facets = atoms with both witnesses.
         let mut facets = vec![];
-        let mut witnesses = vec![];
+        let mut witnesses: Vec<(Witness,Witness)> = vec![];
         for &a in &open {
             if pos[a] != usize::MAX && neg[a] != usize::MAX {
                 facets.push(a);
-                witnesses.push((pos[a], neg[a]));
+                witnesses.push((Witness{
+                    model_id: pos[a],
+                    cost: self.models[pos[a]].0.iter().map(|x| x.count_ones()).sum::<u32>() as usize
+                }, Witness{
+                    model_id: neg[a],
+                    cost: self.models[neg[a]].0.iter().map(|x| x.count_ones()).sum::<u32>() as usize
+                }));
             }
         }
+        // 
         Ok(FacetResult {
             facets
         })
