@@ -394,42 +394,78 @@ impl Evaluate<Option<usize>> for Mode<Option<usize>> {
                 
                 let begin_time = Instant::now();
 
+                let mut b_max: i64 = i64::MIN;
+                let mut b_min: i64 = i64::MAX;
+
+                // (literal, 2 * #facets under route + literal, best known cost; None = unsatisfiable)
+                let mut facet_costs: Vec<(String, usize, Option<i64>)> = vec![];
+
                 if let Some(re) = split_expr.next().and_then(|s| Regex::new(r#s).ok()) {
                     for f in facets.iter().filter(|f| re.is_match(f)) {
                         route.push(f.to_owned());
                         // weight = 2 * #facets, same scale as `count` with Weight::FacetCounting
-                        let c = match facet_engine.facets(route, Some(facets)) {
-                            Ok(r) => 2 * r.facets.len(),
-                            Err(_) => 0,
+                        let (c_pos, min_cost_pos) = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => (2 * r.facets.len(), r.best_cost),
+                            Err(_) => (0, None),
                         };
-                        println!("{:.4} {:?} {f}", 1.0 - (c as f32 / ovr_count), c);
+                        facet_costs.push((f.to_string(), c_pos, min_cost_pos));
+                        if let Some(b) = min_cost_pos {
+                            b_min = b_min.min(b);
+                            b_max = b_max.max(b);
+                        }
+                        //println!("{:.4} {:.4} {:?} {f}", 1.0 - (c as f32 / ovr_count), qual_weight, c);
                         route.pop();
                         route.push(format!("~{f}"));
-                        let c = match facet_engine.facets(route, Some(facets)) {
-                            Ok(r) => 2 * r.facets.len(),
-                            Err(_) => 0,
+                        let (c_neg, min_cost_neg) = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => (2 * r.facets.len(), r.best_cost),
+                            Err(_) => (0, None),
                         };
-                        println!("{:.4} {:?} ~{f}", 1.0 - (c as f32 / ovr_count), c);
+                        facet_costs.push((format!("~{f}"), c_neg, min_cost_neg));
+                        if let Some(b) = min_cost_neg {
+                            b_min = b_min.min(b);
+                            b_max = b_max.max(b);
+                        }
+                        //println!("{:.4} {:.4} {:?} ~{f}", 1.0 - (c as f32 / ovr_count), qual_weight, c);
                         route.pop();
                     }
                 } else {
                     for f in facets.iter() {
                         route.push(f.to_owned());
                         // weight = 2 * #facets, same scale as `count` with Weight::FacetCounting
-                        let c = match facet_engine.facets(route, Some(facets)) {
-                            Ok(r) => 2 * r.facets.len(),
-                            Err(_) => 0,
+                        let (c_pos, min_cost_pos) = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => (2 * r.facets.len(), r.best_cost),
+                            Err(_) => (0, None),
                         };
-                        println!("{:.4} {:?} {f}", 1.0 - (c as f32 / ovr_count), c);
+                        facet_costs.push((f.to_string(), c_pos, min_cost_pos));
+                        if let Some(b) = min_cost_pos {
+                            b_min = b_min.min(b);
+                            b_max = b_max.max(b);
+                        }
+                        //println!("{:.4} {:.4} {:?} {f}", 1.0 - (c as f32 / ovr_count), qual_weight, c);
                         route.pop();
                         route.push(format!("~{f}"));
-                        let c = match facet_engine.facets(route, Some(facets)) {
-                            Ok(r) => 2 * r.facets.len(),
-                            Err(_) => 0,
+                        let (c_neg, min_cost_neg) = match facet_engine.facets(route, Some(facets)) {
+                            Ok(r) => (2 * r.facets.len(), r.best_cost),
+                            Err(_) => (0, None),
                         };
-                        println!("{:.4} {:?} ~{f}", 1.0 - (c as f32 / ovr_count), c);
+                        facet_costs.push((format!("~{f}"), c_neg, min_cost_neg));
+                        if let Some(b) = min_cost_neg {
+                            b_min = b_min.min(b);
+                            b_max = b_max.max(b);
+                        }
+                        //println!("{:.4} {:.4} {:?} ~{f}", 1.0 - (c as f32 / ovr_count), qual_weight, c);
                         route.pop();
                     }
+                }
+
+                // score calculation
+                for (facet, cost1, cost2) in facet_costs {
+                    let normalized_cost: f32 = match cost2 {
+                        None => 0.0,                      // unsatisfiable
+                        Some(_) if b_max == b_min => 1.0, // all costs equal
+                        Some(c) => (b_max - c) as f32 / (b_max - b_min) as f32,
+                    };
+                    println!("{:.4} {:.4} {:?} {facet}", 1.0 - (cost1 as f32 / ovr_count), normalized_cost, cost1);
                 }
                 println!("time elapsed: {:?}", begin_time.elapsed())
             }

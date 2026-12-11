@@ -43,19 +43,19 @@ pub struct FacetEngine {
     /// cached answer sets, one bitset per model over tracked atoms.
     pub models: Vec<Bits>,
     /// costs of cached answer sets, one per model.
-    pub model_costs: Vec<usize>,
+    pub model_costs: Vec<i64>,
     /// statistics of the last `facets` call.
     pub last_solver_models: usize,
     pub last_cache_hits: usize,
 }
 
 pub struct FacetResult {
-    pub facets: Vec<usize>
+    pub facets: Vec<usize>,
+    pub best_cost: Option<i64>
 }
 
-pub struct Witness{
-    pub model_id: usize,
-    pub cost: usize
+fn improve(best: &mut Option<i64>, cost: i64) {
+    *best = Some(best.map_or(cost, |b| b.min(cost)));
 }
 
 impl FacetEngine {
@@ -149,7 +149,7 @@ pub fn consequences(
         let bcs = self.consequences(route, "brave").ok_or_else(failed)?;
         if bcs.is_empty() {
             // unsatisfiable (or nothing shown): no facets
-            return Ok(FacetResult { facets: vec![] });
+            return Ok(FacetResult { facets: vec![], best_cost: None });
         }
         let ccs: HashSet<Symbol> = self
             .consequences(route, "cautious")
@@ -161,7 +161,7 @@ pub fn consequences(
             .filter(|s| !ccs.contains(s))
             .filter_map(|s| self.index.get(s).copied())
             .collect();
-        Ok(FacetResult { facets })
+        Ok(FacetResult { facets, best_cost: None })
     }
 
 
@@ -184,6 +184,7 @@ pub fn consequences(
         let mut pos = vec![usize::MAX; n];
         let mut neg = vec![usize::MAX; n];
         let mut satisfiable = false;
+        let mut best_cost: Option<i64> = None;
         // A parse error is returned to the caller; atoms that parse but are
         // not tracked (e.g. facts) are skipped.
         let mut indexed_route: Vec<(usize, bool)> = Vec::with_capacity(route.len());
@@ -205,6 +206,7 @@ pub fn consequences(
                 continue;
             }
             satisfiable = true;
+            improve(&mut best_cost, self.model_costs[id]);
             for &a in &open {
                 if m.get(a) {
                     if pos[a] == usize::MAX {
@@ -274,8 +276,9 @@ pub fn consequences(
                     }
                 }
                 self.models.push(bits);
-                self.model_costs.push(model.cost()?.iter().map(|x| x.count_ones()).sum::<u32>() as usize);
-
+                let cost = model.cost()?.first().copied().unwrap_or(0);
+                self.model_costs.push(cost);
+                improve(&mut best_cost, cost);
                 missing = unsettled(&pos, &neg);
                 // stop if all facets are settled
                 if missing.is_empty() {
@@ -295,22 +298,13 @@ pub fn consequences(
 
         // facets = atoms with both witnesses.
         let mut facets = vec![];
-        let mut witnesses: Vec<(Witness,Witness)> = vec![];
         for &a in &open {
             if pos[a] != usize::MAX && neg[a] != usize::MAX {
                 facets.push(a);
-                witnesses.push((Witness{
-                    model_id: pos[a],
-                    cost: self.models[pos[a]].0.iter().map(|x| x.count_ones()).sum::<u32>() as usize
-                }, Witness{
-                    model_id: neg[a],
-                    cost: self.models[neg[a]].0.iter().map(|x| x.count_ones()).sum::<u32>() as usize
-                }));
             }
         }
-        // 
         Ok(FacetResult {
-            facets
+            facets:facets, best_cost:best_cost
         })
     }
 
